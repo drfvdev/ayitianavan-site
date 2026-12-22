@@ -2,9 +2,14 @@
 // plus the latest YouTube videos, and saves them to src/data/ for the build step.
 // Run: npm run fetch
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decode, stripTags } from './lib/text.mjs';
+
+// Node gives up on each server address after only 250 ms by default, which made
+// builds fail whenever the WordPress host was slow to accept a connection.
+net.setDefaultAutoSelectFamilyAttemptTimeout(8000);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA = path.join(ROOT, 'src/data');
@@ -13,15 +18,23 @@ const API = `${WP}/wp-json/wp/v2`;
 const YT_CHANNEL = process.env.YT_HANDLE || '@ayitianavannews';
 const UA = 'Mozilla/5.0 (compatible; AyitiAnAvanSiteBuilder/1.0; +https://github.com/drfvdev/ayitianavan-site)';
 
-async function getJSON(url, tries = 4) {
+// Waits 3, 6, 12, 24, 30, 30 s between tries, so a short outage does not fail the build.
+async function getJSON(url, tries = 7) {
   for (let i = 1; ; i++) {
     try {
-      const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' } });
-      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+      const res = await fetch(url, {
+        headers: { 'User-Agent': UA, Accept: 'application/json' },
+        signal: AbortSignal.timeout(60000),
+      });
+      if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status} for ${url}`), { status: res.status });
       return { data: await res.json(), headers: res.headers };
     } catch (err) {
-      if (i >= tries) throw err;
-      await new Promise(r => setTimeout(r, 1500 * i));
+      // A refusal (e.g. the private authors list) will not change: one quick retry only.
+      const refused = [401, 403, 404].includes(err.status);
+      if (i >= (refused ? 2 : tries)) throw err;
+      const wait = Math.min(3000 * 2 ** (i - 1), 30000);
+      console.warn(`  try ${i}/${tries} failed (${err.cause?.code || err.message}), next in ${wait / 1000} s`);
+      await new Promise(r => setTimeout(r, wait));
     }
   }
 }
