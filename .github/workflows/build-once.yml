@@ -1,0 +1,51 @@
+# One attempt at building the site, on its own machine. Used by publish workflow.
+# Output "ok" is "true" when the site was built, "false" when WordPress could not
+# be reached from this machine. Any other problem fails the job as usual.
+name: Build once
+
+on:
+  workflow_call:
+    outputs:
+      ok:
+        value: ${{ jobs.build.outputs.ok }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      ok: ${{ steps.pull.outputs.ok }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Pull articles from WordPress
+        id: pull
+        run: |
+          code=0
+          node scripts/fetch.mjs || code=$?
+          if [ "$code" = 75 ]; then
+            echo "::warning::This machine cannot reach WordPress."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          elif [ "$code" != 0 ]; then
+            exit "$code"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build the site
+        if: steps.pull.outputs.ok == 'true'
+        run: npm run build
+        env:
+          SITE_URL: ${{ vars.SITE_URL || 'https://drfvdev.github.io' }}
+          SITE_BASE: ${{ vars.SITE_BASE || '/ayitianavan-site/' }}
+          PREVIEW: ${{ vars.PREVIEW || '1' }}
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.pull.outputs.ok == 'true'
+        with:
+          path: dist

@@ -20,31 +20,49 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
+# Some GitHub machines cannot reach the WordPress host, so a build that cannot
+# connect is tried again on a new machine, up to 4 times.
 jobs:
   build:
+    uses: ./.github/workflows/build-once.yml
+  build2:
+    needs: build
+    if: needs.build.outputs.ok == 'false'
+    uses: ./.github/workflows/build-once.yml
+  build3:
+    needs: build2
+    if: needs.build2.outputs.ok == 'false'
+    uses: ./.github/workflows/build-once.yml
+  build4:
+    needs: build3
+    if: needs.build3.outputs.ok == 'false'
+    uses: ./.github/workflows/build-once.yml
+
+  # Nothing got through: the site stays as it is and the next run updates it.
+  # Fail (and so send an email) only if the site has not been updated for 24 hours.
+  unreachable:
+    needs: build4
+    if: needs.build4.outputs.ok == 'false'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    permissions:
+      deployments: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - name: Pull articles from WordPress
-        run: npm run fetch
-      - name: Build the site
-        run: npm run build
-        env:
-          SITE_URL: ${{ vars.SITE_URL || 'https://drfvdev.github.io' }}
-          SITE_BASE: ${{ vars.SITE_BASE || '/ayitianavan-site/' }}
-          PREVIEW: ${{ vars.PREVIEW || '1' }}
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=github-pages&per_page=1" --jq '.[0].created_at')
+          hours=$(( ($(date +%s) - $(date -d "$last" +%s)) / 3600 ))
+          echo "Site last updated $hours hours ago."
+          if [ "$hours" -ge 24 ]; then
+            echo "::error::WordPress unreachable and the site is $hours hours old."
+            exit 1
+          fi
 
   deploy:
-    needs: build
+    needs: [build, build2, build3, build4]
+    if: >-
+      !cancelled() && (needs.build.outputs.ok == 'true' || needs.build2.outputs.ok == 'true' ||
+      needs.build3.outputs.ok == 'true' || needs.build4.outputs.ok == 'true')
     runs-on: ubuntu-latest
     environment:
       name: github-pages

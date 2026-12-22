@@ -7,9 +7,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decode, stripTags } from './lib/text.mjs';
 
-// Node gives up on each server address after only 250 ms by default, which made
-// builds fail whenever the WordPress host was slow to accept a connection.
-net.setDefaultAutoSelectFamilyAttemptTimeout(8000);
+// Node gives up on each server address after only 250 ms by default: too short
+// for a slow connection.
+net.setDefaultAutoSelectFamilyAttemptTimeout(2500);
+
+// Exit code when WordPress cannot be reached at all. Some GitHub machines never
+// get through to the host, so the workflow then tries again on another machine.
+const EXIT_UNREACHABLE = 75;
+const isUnreachable = err => err?.name === 'TimeoutError' ||
+  ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH'].includes(err?.cause?.code);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA = path.join(ROOT, 'src/data');
@@ -18,8 +24,7 @@ const API = `${WP}/wp-json/wp/v2`;
 const YT_CHANNEL = process.env.YT_HANDLE || '@ayitianavannews';
 const UA = 'Mozilla/5.0 (compatible; AyitiAnAvanSiteBuilder/1.0; +https://github.com/drfvdev/ayitianavan-site)';
 
-// Waits 3, 6, 12, 24, 30, 30 s between tries, so a short outage does not fail the build.
-async function getJSON(url, tries = 7) {
+async function getJSON(url, tries = 4) {
   for (let i = 1; ; i++) {
     try {
       const res = await fetch(url, {
@@ -32,7 +37,7 @@ async function getJSON(url, tries = 7) {
       // A refusal (e.g. the private authors list) will not change: one quick retry only.
       const refused = [401, 403, 404].includes(err.status);
       if (i >= (refused ? 2 : tries)) throw err;
-      const wait = Math.min(3000 * 2 ** (i - 1), 30000);
+      const wait = 1500 * i;
       console.warn(`  try ${i}/${tries} failed (${err.cause?.code || err.message}), next in ${wait / 1000} s`);
       await new Promise(r => setTimeout(r, wait));
     }
@@ -186,4 +191,4 @@ async function main() {
   console.log(`Saved ${videos.videos.length} videos and ${videos.shorts.length} shorts.`);
 }
 
-main().catch(err => { console.error(err); process.exit(1); });
+main().catch(err => { console.error(err); process.exit(isUnreachable(err) ? EXIT_UNREACHABLE : 1); });
